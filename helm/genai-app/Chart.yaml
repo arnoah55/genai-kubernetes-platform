@@ -1,0 +1,6 @@
+apiVersion: v2
+name: genai-app
+description: Production-ready Helm chart for the GenAI chat application
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

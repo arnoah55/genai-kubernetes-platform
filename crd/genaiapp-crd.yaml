@@ -1,0 +1,249 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: genaiapps.platform.genai.io
+  labels:
+    app.kubernetes.io/part-of: genai-platform
+spec:
+  group: platform.genai.io
+  names:
+    plural: genaiapps
+    singular: genaiapp
+    kind: GenAIApp
+    shortNames:
+      - gapp
+      - genai
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+        scale:
+          specReplicasPath: .spec.replicas
+          statusReplicasPath: .status.readyReplicas
+          labelSelectorPath: .status.labelSelector
+      additionalPrinterColumns:
+        - name: Env
+          type: string
+          jsonPath: .spec.environment
+        - name: Model
+          type: string
+          jsonPath: .spec.model.name
+        - name: Desired
+          type: integer
+          jsonPath: .spec.replicas
+        - name: Ready
+          type: integer
+          jsonPath: .status.readyReplicas
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: GenAIApp declaratively provisions a GenAI chat application instance wired to an OpenAI-compatible model backend.
+          required:
+            - spec
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              required:
+                - environment
+                - model
+              x-kubernetes-validations:
+                - rule: "self.environment != 'prod' || self.replicas >= 2"
+                  message: "production GenAIApp instances require at least 2 replicas"
+              properties:
+                environment:
+                  type: string
+                  description: Target deployment tier controlling operational defaults and guardrails.
+                  enum:
+                    - dev
+                    - staging
+                    - prod
+                  default: dev
+                replicas:
+                  type: integer
+                  description: Desired number of application pod replicas.
+                  minimum: 1
+                  maximum: 20
+                  default: 1
+                image:
+                  type: object
+                  description: Application container image configuration.
+                  properties:
+                    repository:
+                      type: string
+                      minLength: 1
+                      default: genai-app
+                    tag:
+                      type: string
+                      minLength: 1
+                      default: "1.0.0"
+                    pullPolicy:
+                      type: string
+                      enum:
+                        - Always
+                        - IfNotPresent
+                        - Never
+                      default: IfNotPresent
+                model:
+                  type: object
+                  description: OpenAI-compatible LLM backend configuration.
+                  required:
+                    - name
+                    - baseUrl
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                      description: Model identifier passed to the inference backend (e.g. qwen2.5:0.5b).
+                    baseUrl:
+                      type: string
+                      pattern: "^https?://.+"
+                      description: HTTP(S) base URL for the OpenAI-compatible chat completions API.
+                    apiKeySecretRef:
+                      type: object
+                      description: Reference to an existing Secret containing the API_KEY value.
+                      required:
+                        - name
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                        key:
+                          type: string
+                          minLength: 1
+                          default: API_KEY
+                service:
+                  type: object
+                  description: Kubernetes Service exposure settings.
+                  properties:
+                    type:
+                      type: string
+                      enum:
+                        - ClusterIP
+                        - NodePort
+                        - LoadBalancer
+                      default: ClusterIP
+                    port:
+                      type: integer
+                      minimum: 1
+                      maximum: 65535
+                      default: 8080
+                resources:
+                  type: object
+                  description: Compute resource requests and limits for the application container.
+                  properties:
+                    requests:
+                      type: object
+                      properties:
+                        cpu:
+                          type: string
+                          pattern: "^[0-9]+(m)?$"
+                        memory:
+                          type: string
+                          pattern: "^[0-9]+(Mi|Gi)$"
+                    limits:
+                      type: object
+                      properties:
+                        cpu:
+                          type: string
+                          pattern: "^[0-9]+(m)?$"
+                        memory:
+                          type: string
+                          pattern: "^[0-9]+(Mi|Gi)$"
+                observability:
+                  type: object
+                  description: Logging and Prometheus scraping controls.
+                  properties:
+                    metricsEnabled:
+                      type: boolean
+                      default: true
+                    logLevel:
+                      type: string
+                      enum:
+                        - debug
+                        - info
+                        - warn
+                        - error
+                      default: info
+                autoscaling:
+                  type: object
+                  description: HorizontalPodAutoscaler configuration.
+                  x-kubernetes-validations:
+                    - rule: "self.maxReplicas >= self.minReplicas"
+                      message: "autoscaling.maxReplicas must be greater than or equal to minReplicas"
+                  properties:
+                    enabled:
+                      type: boolean
+                      default: false
+                    minReplicas:
+                      type: integer
+                      minimum: 1
+                      default: 2
+                    maxReplicas:
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+                      default: 5
+                    targetCPUUtilizationPercentage:
+                      type: integer
+                      minimum: 10
+                      maximum: 95
+                      default: 75
+            status:
+              type: object
+              description: Observed runtime state populated by the GenAIApp controller.
+              properties:
+                phase:
+                  type: string
+                  enum:
+                    - Pending
+                    - Reconciling
+                    - Ready
+                    - Degraded
+                observedGeneration:
+                  type: integer
+                readyReplicas:
+                  type: integer
+                endpoint:
+                  type: string
+                labelSelector:
+                  type: string
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                        enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                      reason:
+                        type: string
+                      message:
+                        type: string
+                      observedGeneration:
+                        type: integer
+                      lastTransitionTime:
+                        type: string
+                        format: date-time

@@ -1,0 +1,82 @@
+nameOverride: ""
+fullnameOverride: ""
+
+environment: dev
+replicaCount: 1
+
+image:
+  repository: genai-app
+  tag: local
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: 8080
+  nodePort: null
+  annotations: {}
+
+config:
+  baseUrl: "http://ollama.genai.svc.cluster.local:11434/v1/"
+  model: "qwen2.5:0.5b"
+  port: "8080"
+  staticDir: "/app/static"
+  logLevel: "info"
+
+secret:
+  # Set create=false and existingSecret in production so credentials are managed outside Helm values.
+  create: true
+  existingSecret: ""
+  apiKey: ""
+
+podAnnotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+strategy:
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+
+probes:
+  readiness:
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    timeoutSeconds: 3
+  liveness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 75
+
+pdb:
+  enabled: false
+  minAvailable: 1
+
+affinity: {}

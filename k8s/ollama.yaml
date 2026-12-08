@@ -1,0 +1,182 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ollama-config
+  namespace: genai
+  labels:
+    app.kubernetes.io/name: ollama
+    app.kubernetes.io/part-of: genai-platform
+data:
+  HOME: /tmp
+  OLLAMA_MODELS: /ollama-data/models
+  OLLAMA_MODEL: qwen2.5:0.5b
+  OLLAMA_HOST: 0.0.0.0:11434
+  OLLAMA_KEEP_ALIVE: 24h
+  OLLAMA_NUM_PARALLEL: "2"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-models
+  namespace: genai
+  labels:
+    app.kubernetes.io/name: ollama
+    app.kubernetes.io/part-of: genai-platform
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 3Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: genai
+  labels:
+    app.kubernetes.io/name: ollama
+    app.kubernetes.io/component: model-backend
+    app.kubernetes.io/part-of: genai-platform
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ollama
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ollama
+        app.kubernetes.io/component: model-backend
+        app.kubernetes.io/part-of: genai-platform
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: model-puller
+          image: ollama/ollama:0.9.6
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              ollama serve >/tmp/ollama-init.log 2>&1 &
+              SERVER_PID=$!
+              trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+              i=0
+              until ollama list >/dev/null 2>&1; do
+                i=$((i + 1))
+                if [ "$i" -ge 30 ]; then
+                  cat /tmp/ollama-init.log
+                  exit 1
+                fi
+                sleep 1
+              done
+              if ! ollama list | awk 'NR>1 {print $1}' | grep -qx "$OLLAMA_MODEL"; then
+                echo "Pulling CPU model: $OLLAMA_MODEL"
+                ollama pull "$OLLAMA_MODEL"
+              else
+                echo "Model $OLLAMA_MODEL already cached."
+              fi
+          envFrom:
+            - configMapRef:
+                name: ollama-config
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 1536Mi
+          volumeMounts:
+            - name: models
+              mountPath: /ollama-data
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: ollama
+          image: ollama/ollama:0.9.6
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 11434
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: ollama-config
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 1536Mi
+          startupProbe:
+            httpGet:
+              path: /api/tags
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /api/tags
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /api/tags
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: models
+              mountPath: /ollama-data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: ollama-models
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  namespace: genai
+  labels:
+    app.kubernetes.io/name: ollama
+    app.kubernetes.io/component: model-backend
+    app.kubernetes.io/part-of: genai-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: ollama
+  ports:
+    - name: http
+      port: 11434
+      targetPort: http
+      protocol: TCP

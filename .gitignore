@@ -1,0 +1,24 @@
+# Node / Frontend
+node_modules/
+dist/
+build/
+.vite/
+playwright-report/
+test-results/
+
+# Go binaries & coverage
+bin/
+*.exe
+*.out
+coverage.txt
+
+# Environment files (keep .env.example)
+.env
+.env.local
+.env.*.local
+
+# OS & Editor
+.DS_Store
+*.swp
+.idea/
+.vscode/

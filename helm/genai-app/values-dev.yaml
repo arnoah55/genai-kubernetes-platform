@@ -1,0 +1,36 @@
+environment: dev
+replicaCount: 1
+
+image:
+  repository: genai-app
+  tag: local
+  pullPolicy: Never
+
+service:
+  type: NodePort
+  port: 8080
+  nodePort: 30080
+
+config:
+  baseUrl: "http://ollama.genai.svc.cluster.local:11434/v1/"
+  model: "qwen2.5:0.5b"
+  logLevel: "debug"
+
+secret:
+  create: true
+  existingSecret: ""
+  apiKey: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+autoscaling:
+  enabled: false
+
+pdb:
+  enabled: false

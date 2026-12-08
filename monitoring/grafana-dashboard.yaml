@@ -1,0 +1,107 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: genai-platform-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/part-of: genai-platform
+data:
+  genai-platform.json: |
+    {
+      "title": "GenAI Platform - App & Ollama Observability",
+      "uid": "genai-platform-overview",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "10s",
+      "time": { "from": "now-30m", "to": "now" },
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Chatbot HTTP Request Rate by Status (Health)",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+          "targets": [
+            {
+              "expr": "sum by (route, status) (rate(genai_http_requests_total[5m]))",
+              "legendFormat": "{{route}} [{{status}}]"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Request & LLM Inference Latency (P50 / P95)",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+          "fieldConfig": { "defaults": { "unit": "s" } },
+          "targets": [
+            {
+              "expr": "histogram_quantile(0.50, sum by (le) (rate(genai_http_request_duration_seconds_bucket{route=\"/chat\"}[5m])))",
+              "legendFormat": "HTTP /chat P50"
+            },
+            {
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(genai_http_request_duration_seconds_bucket{route=\"/chat\"}[5m])))",
+              "legendFormat": "HTTP /chat P95"
+            },
+            {
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(genai_llm_first_token_duration_seconds_bucket[5m])))",
+              "legendFormat": "LLM Time-To-First-Token P95"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "LLM Backend Requests by Outcome",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+          "targets": [
+            {
+              "expr": "sum by (model, status) (rate(genai_llm_requests_total[5m]))",
+              "legendFormat": "{{model}} ({{status}})"
+            },
+            {
+              "expr": "sum by (model) (genai_llm_in_flight_requests)",
+              "legendFormat": "{{model}} in-flight"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "CPU Utilization - GenAI App vs Ollama Backend",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+          "fieldConfig": { "defaults": { "unit": "cores" } },
+          "targets": [
+            {
+              "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"genai\",container=~\"genai-app|ollama\"}[5m]))",
+              "legendFormat": "{{pod}}"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Memory Utilization - GenAI App vs Ollama Backend",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+          "fieldConfig": { "defaults": { "unit": "bytes" } },
+          "targets": [
+            {
+              "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"genai\",container=~\"genai-app|ollama\"})",
+              "legendFormat": "{{pod}}"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "stat",
+          "title": "Pod Readiness (GenAI App & Ollama)",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+          "targets": [
+            {
+              "expr": "sum by (pod) (kube_pod_status_ready{namespace=\"genai\",condition=\"true\"})",
+              "legendFormat": "{{pod}}"
+            }
+          ]
+        }
+      ]
+    }

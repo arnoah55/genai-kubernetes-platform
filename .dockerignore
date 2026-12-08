@@ -1,0 +1,15 @@
+.git
+.github
+helm
+crd
+monitoring
+README.md
+app/frontend/node_modules
+app/frontend/dist
+app/frontend/playwright-report
+app/frontend/test-results
+app/tests
+app/compose.yaml
+app/backend.env
+app/Dockerfile
+app/frontend/Dockerfile

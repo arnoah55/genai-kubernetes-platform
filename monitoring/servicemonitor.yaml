@@ -1,0 +1,20 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: genai-app
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: genai-app
+    app.kubernetes.io/part-of: genai-platform
+spec:
+  namespaceSelector:
+    matchNames:
+      - genai
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: genai-app
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 5s
