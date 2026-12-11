@@ -237,7 +237,17 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           IMAGE_NAME=$(echo "${{ steps.meta.outputs.tags }}" | head -n1 | cut -d: -f1)
-          cosign sign --yes "${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
+          IMAGE_REF="${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
+          signed=false
+          for attempt in 1 2 3 4; do
+            if cosign sign --yes "${IMAGE_REF}"; then
+              signed=true
+              break
+            fi
+            echo "Cosign attempt ${attempt} failed (transient Rekor/OIDC error); retrying in $((attempt * 5))s..."
+            sleep $((attempt * 5))
+          done
+          test "${signed}" = "true"
 
   kind-e2e:
     name: Kind Cluster E2E (Helm, Ollama, CRD CEL & Live Chat)
