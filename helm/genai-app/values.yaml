@@ -22,6 +22,10 @@ config:
   port: "8080"
   staticDir: "/app/static"
   logLevel: "info"
+  corsAllowedOrigin: "*"
+  chatTimeout: "120s"
+  rateLimitRps: "10"
+  rateLimitBurst: "20"
 
 secret:
   # Set create=false and existingSecret in production so credentials are managed outside Helm values.
@@ -74,9 +78,17 @@ autoscaling:
   minReplicas: 2
   maxReplicas: 5
   targetCPUUtilizationPercentage: 75
+  # Optional custom Pod metric (requires prometheus-adapter or KEDA); e.g. "4"
+  targetInFlightRequests: ""
 
 pdb:
   enabled: false
   minAvailable: 1
+
+networkPolicy:
+  enabled: false
+
+ollama:
+  enabled: false
 
 affinity: {}

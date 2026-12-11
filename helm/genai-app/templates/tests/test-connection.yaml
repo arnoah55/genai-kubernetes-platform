@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "genai-app.fullname" . }}-test-connection
+  labels:
+    app.kubernetes.io/name: {{ include "genai-app.name" . }}-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/part-of: genai-platform
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 100
+    runAsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: curl-healthcheck
+      image: curlimages/curl:8.12.1
+      command:
+        - /bin/sh
+        - -ec
+        - |
+          BASE="http://{{ include "genai-app.fullname" . }}:{{ .Values.service.port }}"
+          curl -sf --max-time 10 "${BASE}/health" | grep -q '"ok"'
+          curl -sf --max-time 10 "${BASE}/metrics" | grep -q 'genai_http_requests_total'
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 20m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi

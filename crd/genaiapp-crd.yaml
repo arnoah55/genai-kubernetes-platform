@@ -150,20 +150,20 @@ spec:
                       type: object
                       properties:
                         cpu:
-                          type: string
-                          pattern: "^[0-9]+(m)?$"
+                          x-kubernetes-int-or-string: true
+                          pattern: "^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$"
                         memory:
-                          type: string
-                          pattern: "^[0-9]+(Mi|Gi)$"
+                          x-kubernetes-int-or-string: true
+                          pattern: "^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$"
                     limits:
                       type: object
                       properties:
                         cpu:
-                          type: string
-                          pattern: "^[0-9]+(m)?$"
+                          x-kubernetes-int-or-string: true
+                          pattern: "^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$"
                         memory:
-                          type: string
-                          pattern: "^[0-9]+(Mi|Gi)$"
+                          x-kubernetes-int-or-string: true
+                          pattern: "^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$"
                 observability:
                   type: object
                   description: Logging and Prometheus scraping controls.

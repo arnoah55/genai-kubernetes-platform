@@ -10,3 +10,7 @@ data:
   PORT: {{ .Values.config.port | quote }}
   STATIC_DIR: {{ .Values.config.staticDir | quote }}
   LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  CORS_ALLOWED_ORIGIN: {{ .Values.config.corsAllowedOrigin | quote }}
+  CHAT_TIMEOUT: {{ .Values.config.chatTimeout | quote }}
+  RATE_LIMIT_RPS: {{ .Values.config.rateLimitRps | quote }}
+  RATE_LIMIT_BURST: {{ .Values.config.rateLimitBurst | quote }}

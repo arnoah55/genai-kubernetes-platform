@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ollama
+description: Independent CPU/GPU Ollama model backend subchart
+type: application
+version: 0.1.0
+appVersion: "0.9.6"

@@ -1,0 +1,57 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: genai-platform-alerts
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: genai-platform
+spec:
+  groups:
+    - name: genai-platform.rules
+      rules:
+        - alert: GenAIHighChatErrorRate
+          expr: |
+            (
+              sum(rate(genai_http_requests_total{route="/chat",status=~"5.."}[5m]))
+              /
+              clamp_min(sum(rate(genai_http_requests_total{route="/chat"}[5m])), 1e-6)
+            ) > 0.05
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "GenAI /chat 5xx error rate exceeds 5%"
+            description: "More than 5% of /chat requests returned 5xx errors over the last 5 minutes."
+
+        - alert: GenAIHighTTFTLatency
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum by (le) (rate(genai_llm_first_token_duration_seconds_bucket[5m]))
+            ) > 5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "GenAI P95 time-to-first-token exceeds 5s"
+            description: "Upstream LLM time-to-first-token P95 latency has exceeded 5 seconds for 5 minutes."
+
+        - alert: GenAIAppPodNotReady
+          expr: |
+            min by (pod) (kube_pod_status_ready{namespace="genai",pod=~"genai-app-.*",condition="true"}) < 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "GenAI application pod is not Ready"
+            description: "Pod {{ $labels.pod }} in namespace genai has been unready for over 2 minutes."
+
+        - alert: OllamaBackendPodNotReady
+          expr: |
+            min by (pod) (kube_pod_status_ready{namespace="genai",pod=~"ollama-.*",condition="true"}) < 1
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Ollama model backend pod is not Ready"
+            description: "Ollama pod {{ $labels.pod }} in namespace genai has been unready for over 3 minutes."

@@ -1,0 +1,33 @@
+FROM ollama/ollama:0.9.6
+
+ARG MODEL=qwen2.5:0.5b
+ENV HOME=/tmp \
+    OLLAMA_MODELS=/ollama-data/models
+
+RUN mkdir -p /ollama-data/models && \
+    ollama serve >/tmp/ollama-bake.log 2>&1 & \
+    PID=$!; \
+    i=0; \
+    until ollama list >/dev/null 2>&1; do \
+      i=$((i + 1)); \
+      if [ "$i" -ge 30 ]; then \
+        cat /tmp/ollama-bake.log; \
+        exit 1; \
+      fi; \
+      sleep 1; \
+    done; \
+    ollama pull "${MODEL}"; \
+    kill "$PID"; \
+    wait "$PID" || true; \
+    rm -rf /tmp/ollama-bake.log /tmp/.ollama && \
+    chown -R 65532:65532 /ollama-data
+
+USER 65532:65532
+
+EXPOSE 11434
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["ollama", "list"]
+
+ENTRYPOINT ["/bin/ollama"]
+CMD ["serve"]

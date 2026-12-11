@@ -12,131 +12,167 @@ permissions:
 
 jobs:
   validate-app:
-    name: Validate Application (Go & React)
+    name: Validate Application (Go, React & Vuln Checks)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: "1.26"
+          go-version: "1.26.12"
+          check-latest: true
           cache-dependency-path: app/go.sum
 
-      - name: Run Go vet and unit tests
+      - name: Run Go vet, race tests, and govulncheck
         working-directory: app
         run: |
           go vet ./...
           go test -race -v ./...
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22.13.0"
           cache: npm
           cache-dependency-path: app/frontend/package-lock.json
 
-      - name: Lint and build frontend
+      - name: Audit, lint, and build frontend
         working-directory: app/frontend
         run: |
           npm ci
+          npm audit --omit=dev --audit-level=high
           npm run lint
           npm run build
 
   validate-manifests:
-    name: Validate Helm, CRD & IaC Security
+    name: Validate Helm, CRD, Schemas & IaC Security
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Helm
-        uses: azure/setup-helm@v5.1.0
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Install kubeconform
         run: |
           curl -sSL "https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz" | tar -xz -C /usr/local/bin kubeconform
           kubeconform -v
 
-      - name: Lint Helm chart (dev & prod)
+      - name: Lint Helm charts (dev, prod, and ollama subchart)
         run: |
           helm lint ./helm/genai-app -f ./helm/genai-app/values-dev.yaml
           helm lint ./helm/genai-app -f ./helm/genai-app/values-prod.yaml
+          helm lint ./helm/genai-app/charts/ollama
 
-      - name: Render and validate Kubernetes artifacts
+      - name: Render and strictly validate all Kubernetes & CRD artifacts
         run: |
-          mkdir -p artifacts
+          mkdir -p artifacts /tmp/schemas/platform.genai.io
           helm template genai-app ./helm/genai-app -n genai -f ./helm/genai-app/values-dev.yaml > artifacts/rendered-dev.yaml
           helm template genai-app ./helm/genai-app -n genai -f ./helm/genai-app/values-prod.yaml > artifacts/rendered-prod.yaml
 
+          python3 - <<'PY'
+          import json, yaml
+          with open("crd/genaiapp-crd.yaml") as f:
+              crd = yaml.safe_load(f)
+          schema = crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]
+          with open("/tmp/schemas/platform.genai.io/genaiapp_v1alpha1.json", "w") as out:
+              json.dump(schema, out)
+          PY
+
           kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location '/tmp/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             artifacts/rendered-dev.yaml \
             artifacts/rendered-prod.yaml \
             k8s/namespace.yaml \
-            k8s/ollama.yaml \
-            monitoring/grafana-dashboard.yaml
-
-          # CRD & custom CR schemas are not included in default standalone kubeconform bundles
-          kubeconform -summary -ignore-missing-schemas \
-            crd/genaiapp-crd.yaml \
             crd/example-genaiapp.yaml \
-            monitoring/servicemonitor.yaml
+            monitoring/grafana-dashboard.yaml \
+            monitoring/servicemonitor.yaml \
+            monitoring/prometheusrule.yaml
 
-      - name: Run Trivy IaC misconfiguration and secret scan
-        uses: aquasecurity/trivy-action@v0.36.0
+      - name: Run Trivy repo misconfig, secret & dependency scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
-          scanners: misconfig,secret
+          scanners: misconfig,secret,vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Run Trivy config scan on rendered dev and prod manifests
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: artifacts
           severity: HIGH,CRITICAL
           exit-code: "1"
 
+      - name: Audit third-party Ollama backend image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ollama/ollama:0.9.6
+          format: table
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+
       - name: Upload rendered deployment artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rendered-k8s-manifests
           path: artifacts/
 
   build-and-scan:
-    name: Build Container, Vulnerability Scan & Smoke Test
+    name: Build, Scan, Smoke-Test & Publish Container
     runs-on: ubuntu-latest
     needs: [validate-app, validate-manifests]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Build production container image
-        uses: docker/build-push-action@v6
+      - name: Build local image for scanning and E2E testing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile
           load: true
-          tags: genai-app:${{ github.sha }}
+          tags: genai-app:local
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Run Trivy image vulnerability scan
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: genai-app:${{ github.sha }}
+          image-ref: genai-app:local
           format: table
           vuln-type: os,library
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
 
-      - name: Smoke-test container artifact (/health and /metrics)
+      - name: Smoke-test container artifact (/health, /metrics, /)
         run: |
           docker run -d --name ci-smoke \
             -p 18080:8080 \
             -e BASE_URL="http://localhost:11434/v1/" \
             -e MODEL="qwen2.5:0.5b" \
             -e API_KEY="" \
-            genai-app:${{ github.sha }}
+            genai-app:local
           trap "docker rm -f ci-smoke >/dev/null 2>&1 || true" EXIT
           for i in $(seq 1 20); do
             curl -sf http://localhost:18080/health >/dev/null && break
@@ -146,3 +182,190 @@ jobs:
           curl -sf http://localhost:18080/metrics | grep -q 'genai_http_requests_total'
           curl -sf http://localhost:18080/ | grep -q 'GenAI Chat Assistant'
           docker exec ci-smoke /app/genai-app -healthcheck
+          docker exec ci-smoke /app/genai-app -sleep=10ms
+
+      - name: Export scanned image tar for kind E2E job
+        run: |
+          mkdir -p /tmp/image-artifact
+          docker save genai-app:local -o /tmp/image-artifact/genai-app.tar
+
+      - name: Upload scanned container artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: genai-app-image
+          path: /tmp/image-artifact/genai-app.tar
+          retention-days: 1
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata for GHCR
+        id: meta
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/genai-app
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-
+            type=raw,value=latest
+
+      - name: Push image to GHCR with SBOM & SLSA provenance
+        id: push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+
+      - name: Install Cosign
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+
+      - name: Keyless sign GHCR image with Cosign
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          IMAGE_NAME=$(echo "${{ steps.meta.outputs.tags }}" | head -n1 | cut -d: -f1)
+          cosign sign --yes "${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
+
+  kind-e2e:
+    name: Kind Cluster E2E (Helm, Ollama, CRD CEL & Live Chat)
+    runs-on: ubuntu-latest
+    needs: [build-and-scan]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download scanned container image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: genai-app-image
+          path: /tmp/image-artifact
+
+      - name: Load image into Docker
+        run: docker load -i /tmp/image-artifact/genai-app.tar
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Create kind cluster
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        with:
+          cluster_name: genai-platform
+          config: kind-config.yaml
+
+      - name: Load genai-app:local into kind
+        run: kind load docker-image genai-app:local --name genai-platform
+
+      - name: Install Prometheus Operator CRDs and validate monitoring manifests
+        run: |
+          kubectl apply --server-side -f https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.79.2/example/prometheus-operator-crd/monitoring.coreos.com_servicemonitors.yaml
+          kubectl apply --server-side -f https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.79.2/example/prometheus-operator-crd/monitoring.coreos.com_prometheusrules.yaml
+          kubectl create namespace monitoring
+          kubectl apply -f monitoring/servicemonitor.yaml
+          kubectl apply -f monitoring/prometheusrule.yaml
+          kubectl apply -f monitoring/grafana-dashboard.yaml
+
+      - name: Deploy GenAI App + Ollama subchart via Helm
+        run: |
+          helm upgrade --install genai-app ./helm/genai-app \
+            --namespace genai \
+            --create-namespace \
+            -f ./helm/genai-app/values-dev.yaml \
+            --wait --timeout 15m
+          kubectl -n genai get pods,svc,pvc,networkpolicy
+
+      - name: Run Helm test suite
+        run: helm test genai-app -n genai --logs
+
+      - name: Verify GenAIApp CRD positive & negative server-side validation
+        run: |
+          kubectl apply -f crd/genaiapp-crd.yaml
+          kubectl wait --for=condition=Established crd/genaiapps.platform.genai.io --timeout=30s
+          kubectl apply -f crd/example-genaiapp.yaml
+          kubectl -n genai get genaiapp -o wide
+
+          # Test flexible resource quantities ("0.5" CPU, 512M memory, 1 integer CPU, 1.5Gi memory)
+          kubectl apply --dry-run=server -f - <<'EOF'
+          apiVersion: platform.genai.io/v1alpha1
+          kind: GenAIApp
+          metadata:
+            name: flexible-quantities
+            namespace: genai
+          spec:
+            environment: dev
+            replicas: 1
+            model:
+              name: qwen2.5:0.5b
+              baseUrl: http://ollama.genai.svc.cluster.local:11434/v1/
+            resources:
+              requests:
+                cpu: "0.5"
+                memory: 512M
+              limits:
+                cpu: 1
+                memory: 1.5Gi
+          EOF
+
+          # Assert CEL rule rejects prod with replicas: 1
+          if kubectl apply --dry-run=server -f - <<'EOF' 2>&1; then
+          apiVersion: platform.genai.io/v1alpha1
+          kind: GenAIApp
+          metadata:
+            name: invalid-prod
+            namespace: genai
+          spec:
+            environment: prod
+            replicas: 1
+            model:
+              name: qwen2.5:0.5b
+              baseUrl: http://ollama.genai.svc.cluster.local:11434/v1/
+          EOF
+            echo "ERROR: expected prod replicas=1 to fail CEL validation"
+            exit 1
+          fi
+
+          # Assert pattern rule rejects non-HTTP(S) URLs
+          if kubectl apply --dry-run=server -f - <<'EOF' 2>&1; then
+          apiVersion: platform.genai.io/v1alpha1
+          kind: GenAIApp
+          metadata:
+            name: invalid-url
+            namespace: genai
+          spec:
+            environment: dev
+            model:
+              name: qwen2.5:0.5b
+              baseUrl: ftp://ollama:11434/v1/
+          EOF
+            echo "ERROR: expected ftp:// baseUrl to fail validation"
+            exit 1
+          fi
+
+      - name: Verify live /chat against in-cluster Ollama & check /metrics + logs
+        run: |
+          curl -sf http://localhost:8080/health | grep -q '"ok"'
+          RESPONSE=$(curl -sfN -X POST http://localhost:8080/chat \
+            -H "Content-Type: application/json" \
+            -d '{"messages":[],"message":"Reply with three words: Kubernetes is ready."}')
+          echo "Live Ollama response: ${RESPONSE}"
+          test -n "${RESPONSE}"
+
+          METRICS=$(curl -sf http://localhost:8080/metrics)
+          echo "${METRICS}" | grep -q 'genai_http_requests_total{method="POST",route="/chat",status="200"}'
+          echo "${METRICS}" | grep -q 'genai_llm_requests_total{model="qwen2.5:0.5b",status="success"}'
+          echo "${METRICS}" | grep -q 'genai_llm_tokens_total{model="qwen2.5:0.5b",type="completion"}'
+          echo "${METRICS}" | grep -q 'genai_llm_tokens_per_second_count{model="qwen2.5:0.5b"}'
+
+          kubectl -n genai logs deployment/genai-app --tail=20

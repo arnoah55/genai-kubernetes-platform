@@ -1,0 +1,36 @@
+fullnameOverride: "ollama"
+nameOverride: ""
+
+image:
+  repository: ollama/ollama
+  tag: "0.9.6"
+  pullPolicy: IfNotPresent
+
+model: "qwen2.5:0.5b"
+host: "0.0.0.0:11434"
+keepAlive: "24h"
+numParallel: "2"
+progressDeadlineSeconds: 1200
+
+service:
+  type: ClusterIP
+  port: 11434
+
+persistence:
+  enabled: true
+  size: 3Gi
+
+modelPuller:
+  # Set to false when using an air-gapped image built with Dockerfile.ollama (with persistence.enabled=false).
+  enabled: true
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 1536Mi
+
+networkPolicy:
+  enabled: false
