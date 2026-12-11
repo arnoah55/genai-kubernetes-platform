@@ -1,5 +1,5 @@
 ARG NODE_VERSION=22.13.0
-ARG GO_VERSION=1.26-alpine
+ARG GO_VERSION=1.26.12-alpine
 
 FROM node:${NODE_VERSION}-alpine AS frontend-build
 WORKDIR /frontend
