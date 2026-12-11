@@ -296,7 +296,7 @@ jobs:
           kubectl apply -f crd/example-genaiapp.yaml
           kubectl -n genai get genaiapp -o wide
 
-          # Test flexible resource quantities (0.5 CPU, 512M memory)
+          # Test flexible resource quantities ("0.5" CPU, 512M memory, 1 integer CPU, 1.5Gi memory)
           kubectl apply --dry-run=server -f - <<'EOF'
           apiVersion: platform.genai.io/v1alpha1
           kind: GenAIApp
@@ -311,8 +311,11 @@ jobs:
               baseUrl: http://ollama.genai.svc.cluster.local:11434/v1/
             resources:
               requests:
-                cpu: 0.5
+                cpu: "0.5"
                 memory: 512M
+              limits:
+                cpu: 1
+                memory: 1.5Gi
           EOF
 
           # Assert CEL rule rejects prod with replicas: 1
