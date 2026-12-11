@@ -4,18 +4,49 @@ updates:
     directory: /app
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
+    ignore:
+      - dependency-name: github.com/openai/openai-go
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: npm
     directory: /app/frontend
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      frontend-dependencies:
+        patterns:
+          - "*"
+    ignore:
+      # Avoid uncoordinated major toolchain jumps (Vite 8, ESLint 10, TS 7) that break peer dependencies
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    ignore:
+      # Keep Ollama image tag synchronized manually with helm/genai-app/charts/ollama/values.yaml
+      - dependency-name: ollama/ollama
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
