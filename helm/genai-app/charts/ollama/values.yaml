@@ -20,6 +20,10 @@ persistence:
   enabled: true
   size: 3Gi
 
+modelPuller:
+  # Set to false when using an air-gapped image built with Dockerfile.ollama (with persistence.enabled=false).
+  enabled: true
+
 resources:
   requests:
     cpu: 250m

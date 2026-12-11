@@ -13,10 +13,21 @@ spec:
   minReplicas: {{ .Values.autoscaling.minReplicas }}
   maxReplicas: {{ .Values.autoscaling.maxReplicas }}
   metrics:
+    {{- if .Values.autoscaling.targetInFlightRequests }}
+    - type: Pods
+      pods:
+        metric:
+          name: genai_llm_in_flight_requests
+        target:
+          type: AverageValue
+          averageValue: {{ .Values.autoscaling.targetInFlightRequests | quote }}
+    {{- end }}
+    {{- if .Values.autoscaling.targetCPUUtilizationPercentage }}
     - type: Resource
       resource:
         name: cpu
         target:
           type: Utilization
           averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+    {{- end }}
 {{- end }}

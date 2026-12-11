@@ -25,6 +25,7 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      {{- if .Values.modelPuller.enabled }}
       initContainers:
         - name: model-puller
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -68,6 +69,7 @@ spec:
               mountPath: /ollama-data
             - name: tmp
               mountPath: /tmp
+      {{- end }}
       containers:
         - name: ollama
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -106,17 +108,20 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 5
           volumeMounts:
+            {{- if or .Values.persistence.enabled .Values.modelPuller.enabled }}
             - name: models
               mountPath: /ollama-data
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- if .Values.persistence.enabled }}
         - name: models
-          {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ include "ollama.fullname" . }}-models
-          {{- else }}
+        {{- else if .Values.modelPuller.enabled }}
+        - name: models
           emptyDir: {}
-          {{- end }}
+        {{- end }}
         - name: tmp
           emptyDir: {}

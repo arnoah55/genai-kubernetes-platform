@@ -37,6 +37,8 @@ autoscaling:
   minReplicas: 2
   maxReplicas: 5
   targetCPUUtilizationPercentage: 75
+  # Uncomment when prometheus-adapter exposes genai_llm_in_flight_requests:
+  # targetInFlightRequests: "4"
 
 pdb:
   enabled: true

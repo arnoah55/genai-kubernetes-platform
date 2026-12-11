@@ -2,7 +2,15 @@
 # Tuned for local kind resource efficiency while preserving full pod/app/model-backend observability.
 
 alertmanager:
-  enabled: false
+  enabled: true
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi
 
 kubeEtcd:
   enabled: false

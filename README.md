@@ -49,6 +49,7 @@ Browser / Reviewer (http://localhost:8080)
 genai-kubernetes-platform/
 ├── app/                         # GenAI Go backend + React/TypeScript frontend
 ├── Dockerfile                   # 3-stage distroless non-root container image
+├── Dockerfile.ollama            # Optional air-gapped Ollama image with qwen2.5:0.5b pre-baked
 ├── .dockerignore
 ├── kind-config.yaml             # Local kind cluster with NodePort 30080 -> :8080
 ├── k8s/
@@ -171,7 +172,9 @@ Environment differences are isolated in values files with **zero template change
 | `ollama.enabled` | `true` (deploys CPU subchart) | `false` (expects dedicated GPU inference service) |
 | `autoscaling` / `pdb` | Disabled | HPA (`2-5` replicas) + PDB (`minAvailable: 1`) |
 
-To deploy Ollama standalone alongside `values-prod.yaml`, run `make deploy-ollama` (or point `config.baseUrl` to your external inference endpoint).
+To deploy Ollama standalone alongside `values-prod.yaml`, run `make deploy-ollama` (or point `config.baseUrl` to your external inference endpoint). To run completely air-gapped without downloading weights at pod startup, build the pre-baked model image with `docker build -f Dockerfile.ollama -t ollama-qwen:0.9.6 .` and deploy with `--set ollama.modelPuller.enabled=false --set ollama.persistence.enabled=false --set ollama.image.repository=ollama-qwen --set ollama.image.tag=0.9.6`.
+
+For I/O-bound SSE streaming, [hpa.yaml](helm/genai-app/templates/hpa.yaml) also supports scaling on `genai_llm_in_flight_requests` (`--set autoscaling.targetInFlightRequests=4`) in clusters with `prometheus-adapter` or KEDA.
 
 ---
 
@@ -193,7 +196,7 @@ To deploy Ollama standalone alongside `values-prod.yaml`, run `make deploy-ollam
   - `genai_llm_requests_total`, `genai_llm_request_duration_seconds`, `genai_llm_first_token_duration_seconds`, `genai_llm_in_flight_requests`
   - `genai_llm_tokens_total` (`prompt`, `completion`), `genai_llm_tokens_per_second` (via OpenAI `stream_options.include_usage`)
   - `go_*` and `process_*` runtime metrics
-- **Alerting (`monitoring/prometheusrule.yaml`):** Alerts on `/chat` 5xx error ratio (`> 5%`), elevated TTFT latency (`P95 > 5s`), and unready `genai-app` or `ollama` pods.
+- **Alerting (`monitoring/prometheusrule.yaml` + Alertmanager):** Alertmanager is enabled in [prometheus-values.yaml](monitoring/prometheus-values.yaml) alongside rules for `/chat` 5xx error ratio (`> 5%`), elevated TTFT latency (`P95 > 5s`), and unready `genai-app` or `ollama` pods.
 - **Grafana Access:**
 
 ```bash
