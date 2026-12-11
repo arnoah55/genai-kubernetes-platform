@@ -1,4 +1,4 @@
-FROM ollama/ollama:0.9.6
+FROM ollama/ollama:0.40.21
 
 ARG MODEL=qwen2.5:0.5b
 ENV HOME=/tmp \
