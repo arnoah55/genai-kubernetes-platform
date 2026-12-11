@@ -238,7 +238,8 @@ func newOpenAIClient(cfg appConfig) *openai.Client {
 	if cfg.APIKey != "" {
 		opts = append(opts, option.WithAPIKey(cfg.APIKey))
 	}
-	return openai.NewClient(opts...)
+	client := openai.NewClient(opts...)
+	return &client
 }
 
 func setCORSHeaders(w http.ResponseWriter, origin string) {
@@ -456,9 +457,9 @@ func newRouter(client *openai.Client, model string, opts routerOptions, logger *
 		}
 
 		param := openai.ChatCompletionNewParams{
-			Messages:      openai.F(buildChatMessages(req.Messages, req.Message)),
-			Model:         openai.F(model),
-			StreamOptions: openai.F(openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.F(true)}),
+			Messages:      buildChatMessages(req.Messages, req.Message),
+			Model:         model,
+			StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
 		}
 
 		ctx, cancel := context.WithTimeout(r.Context(), opts.ChatTimeout)
