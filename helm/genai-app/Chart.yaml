@@ -1,6 +1,11 @@
 apiVersion: v2
 name: genai-app
-description: Production-ready Helm chart for the GenAI chat application
+description: Production-ready Helm chart for the GenAI chat application and optional Ollama subchart
 type: application
-version: 0.1.0
-appVersion: "1.0.0"
+version: 0.2.0
+appVersion: "1.1.0"
+dependencies:
+  - name: ollama
+    version: 0.1.0
+    repository: "file://./charts/ollama"
+    condition: ollama.enabled

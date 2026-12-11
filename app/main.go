@@ -1,18 +1,23 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/openai/openai-go"
@@ -35,12 +40,16 @@ type ChatRequest struct {
 }
 
 type appConfig struct {
-	BaseURL   string
-	Model     string
-	APIKey    string
-	Port      string
-	StaticDir string
-	LogLevel  slog.Level
+	BaseURL        string
+	Model          string
+	APIKey         string
+	Port           string
+	StaticDir      string
+	LogLevel       slog.Level
+	CORSOrigin     string
+	ChatTimeout    time.Duration
+	RateLimitRPS   float64
+	RateLimitBurst int
 }
 
 type appMetrics struct {
@@ -51,6 +60,8 @@ type appMetrics struct {
 	llmDuration       *prometheus.HistogramVec
 	llmFirstToken     *prometheus.HistogramVec
 	llmInFlight       *prometheus.GaugeVec
+	llmTokensTotal    *prometheus.CounterVec
+	llmTokensPerSec   *prometheus.HistogramVec
 }
 
 func newAppMetrics() *appMetrics {
@@ -60,7 +71,7 @@ func newAppMetrics() *appMetrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 
-	latencyBuckets := []float64{0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
+	latencyBuckets := []float64{0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120}
 
 	m := &appMetrics{
 		registry: reg,
@@ -91,6 +102,15 @@ func newAppMetrics() *appMetrics {
 			Name: "genai_llm_in_flight_requests",
 			Help: "Current number of active streaming requests to the upstream LLM backend.",
 		}, []string{"model"}),
+		llmTokensTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "genai_llm_tokens_total",
+			Help: "Total prompt and completion tokens reported by the LLM backend.",
+		}, []string{"model", "type"}),
+		llmTokensPerSec: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "genai_llm_tokens_per_second",
+			Help:    "Observed completion token generation throughput in tokens per second.",
+			Buckets: []float64{1, 5, 10, 20, 40, 80, 150, 300},
+		}, []string{"model"}),
 	}
 
 	reg.MustRegister(
@@ -100,6 +120,8 @@ func newAppMetrics() *appMetrics {
 		m.llmDuration,
 		m.llmFirstToken,
 		m.llmInFlight,
+		m.llmTokensTotal,
+		m.llmTokensPerSec,
 	)
 	return m
 }
@@ -115,6 +137,14 @@ func parseLogLevel(raw string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[INVALID_URL]"
+	}
+	return u.Redacted()
 }
 
 func newLogger(out io.Writer, level slog.Level) *slog.Logger {
@@ -137,7 +167,7 @@ func loadConfig(getenv func(string) string) (appConfig, error) {
 	}
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return appConfig{}, fmt.Errorf("BASE_URL must be a valid HTTP(S) URL: %q", baseURL)
+		return appConfig{}, fmt.Errorf("BASE_URL must be a valid HTTP(S) URL: %q", redactURL(baseURL))
 	}
 	// openai-go resolves relative paths via url.URL.Parse, so a trailing slash
 	// preserves path segments like /v1 when appending chat/completions.
@@ -155,13 +185,49 @@ func loadConfig(getenv func(string) string) (appConfig, error) {
 		port = "8080"
 	}
 
+	corsOrigin := strings.TrimSpace(getenv("CORS_ALLOWED_ORIGIN"))
+	if corsOrigin == "" {
+		corsOrigin = "*"
+	}
+
+	chatTimeout := 120 * time.Second
+	if rawTimeout := strings.TrimSpace(getenv("CHAT_TIMEOUT")); rawTimeout != "" {
+		d, err := time.ParseDuration(rawTimeout)
+		if err != nil || d <= 0 {
+			return appConfig{}, fmt.Errorf("CHAT_TIMEOUT must be a positive duration: %q", rawTimeout)
+		}
+		chatTimeout = d
+	}
+
+	rps := 10.0
+	if rawRPS := strings.TrimSpace(getenv("RATE_LIMIT_RPS")); rawRPS != "" {
+		v, err := strconv.ParseFloat(rawRPS, 64)
+		if err != nil || v < 0 {
+			return appConfig{}, fmt.Errorf("RATE_LIMIT_RPS must be >= 0: %q", rawRPS)
+		}
+		rps = v
+	}
+
+	burst := 20
+	if rawBurst := strings.TrimSpace(getenv("RATE_LIMIT_BURST")); rawBurst != "" {
+		v, err := strconv.Atoi(rawBurst)
+		if err != nil || v < 1 {
+			return appConfig{}, fmt.Errorf("RATE_LIMIT_BURST must be >= 1: %q", rawBurst)
+		}
+		burst = v
+	}
+
 	return appConfig{
-		BaseURL:   baseURL,
-		Model:     model,
-		APIKey:    strings.TrimSpace(getenv("API_KEY")),
-		Port:      port,
-		StaticDir: strings.TrimSpace(getenv("STATIC_DIR")),
-		LogLevel:  parseLogLevel(getenv("LOG_LEVEL")),
+		BaseURL:        baseURL,
+		Model:          model,
+		APIKey:         strings.TrimSpace(getenv("API_KEY")),
+		Port:           port,
+		StaticDir:      strings.TrimSpace(getenv("STATIC_DIR")),
+		LogLevel:       parseLogLevel(getenv("LOG_LEVEL")),
+		CORSOrigin:     corsOrigin,
+		ChatTimeout:    chatTimeout,
+		RateLimitRPS:   rps,
+		RateLimitBurst: burst,
 	}, nil
 }
 
@@ -175,10 +241,13 @@ func newOpenAIClient(cfg appConfig) *openai.Client {
 	return openai.NewClient(opts...)
 }
 
-func setCORSHeaders(w http.ResponseWriter) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+func setCORSHeaders(w http.ResponseWriter, origin string) {
+	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	if origin != "*" {
+		w.Header().Set("Vary", "Origin")
+	}
 }
 
 func buildChatMessages(history []Message, latest string) []openai.ChatCompletionMessageParamUnion {
@@ -194,6 +263,79 @@ func buildChatMessages(history []Message, latest string) []openai.ChatCompletion
 		}
 	}
 	return append(messages, openai.UserMessage(latest))
+}
+
+type tokenBucket struct {
+	tokens   float64
+	lastSeen time.Time
+}
+
+type ipRateLimiter struct {
+	mu      sync.Mutex
+	rps     float64
+	burst   float64
+	buckets map[string]*tokenBucket
+	now     func() time.Time
+}
+
+func newIPRateLimiter(rps float64, burst int) *ipRateLimiter {
+	return &ipRateLimiter{
+		rps:     rps,
+		burst:   float64(burst),
+		buckets: make(map[string]*tokenBucket),
+		now:     time.Now,
+	}
+}
+
+func (l *ipRateLimiter) allow(ip string) bool {
+	if l == nil || l.rps <= 0 {
+		return true
+	}
+
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if len(l.buckets) > 10000 {
+		for k, b := range l.buckets {
+			if now.Sub(b.lastSeen) > 5*time.Minute {
+				delete(l.buckets, k)
+			}
+		}
+	}
+
+	b, ok := l.buckets[ip]
+	if !ok {
+		l.buckets[ip] = &tokenBucket{tokens: l.burst - 1, lastSeen: now}
+		return true
+	}
+
+	elapsed := now.Sub(b.lastSeen).Seconds()
+	b.tokens += elapsed * l.rps
+	if b.tokens > l.burst {
+		b.tokens = l.burst
+	}
+	b.lastSeen = now
+
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens -= 1
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); fwd != "" {
+		first, _, _ := strings.Cut(fwd, ",")
+		if ip := strings.TrimSpace(first); ip != "" {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 type statusRecorder struct {
@@ -248,16 +390,31 @@ func observeRoute(route string, metrics *appMetrics, logger *slog.Logger, next h
 	}
 }
 
-func newRouter(client *openai.Client, model, staticDir string, logger *slog.Logger, metrics *appMetrics) http.Handler {
+type routerOptions struct {
+	StaticDir      string
+	CORSOrigin     string
+	ChatTimeout    time.Duration
+	RateLimitRPS   float64
+	RateLimitBurst int
+}
+
+func newRouter(client *openai.Client, model string, opts routerOptions, logger *slog.Logger, metrics *appMetrics) http.Handler {
 	if metrics == nil {
 		metrics = newAppMetrics()
 	}
+	if opts.CORSOrigin == "" {
+		opts.CORSOrigin = "*"
+	}
+	if opts.ChatTimeout <= 0 {
+		opts.ChatTimeout = 120 * time.Second
+	}
+	limiter := newIPRateLimiter(opts.RateLimitRPS, opts.RateLimitBurst)
 	mux := http.NewServeMux()
 
 	mux.Handle("/metrics", promhttp.HandlerFor(metrics.registry, promhttp.HandlerOpts{}))
 
 	mux.HandleFunc("/health", observeRoute("/health", metrics, logger, func(w http.ResponseWriter, r *http.Request) {
-		setCORSHeaders(w)
+		setCORSHeaders(w, opts.CORSOrigin)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -272,13 +429,18 @@ func newRouter(client *openai.Client, model, staticDir string, logger *slog.Logg
 	}))
 
 	mux.HandleFunc("/chat", observeRoute("/chat", metrics, logger, func(w http.ResponseWriter, r *http.Request) {
-		setCORSHeaders(w)
+		setCORSHeaders(w, opts.CORSOrigin)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !limiter.allow(clientIP(r)) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "Rate limit exceeded", http.StatusTooManyRequests)
 			return
 		}
 
@@ -294,23 +456,35 @@ func newRouter(client *openai.Client, model, staticDir string, logger *slog.Logg
 		}
 
 		param := openai.ChatCompletionNewParams{
-			Messages: openai.F(buildChatMessages(req.Messages, req.Message)),
-			Model:    openai.F(model),
+			Messages:      openai.F(buildChatMessages(req.Messages, req.Message)),
+			Model:         openai.F(model),
+			StreamOptions: openai.F(openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.F(true)}),
 		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), opts.ChatTimeout)
+		defer cancel()
 
 		llmStart := time.Now()
 		metrics.llmInFlight.WithLabelValues(model).Inc()
 		defer metrics.llmInFlight.WithLabelValues(model).Dec()
 
-		stream := client.Chat.Completions.NewStreaming(r.Context(), param)
+		stream := client.Chat.Completions.NewStreaming(ctx, param)
 		defer stream.Close()
 
 		flusher, hasFlusher := w.(http.Flusher)
 		headersSent := false
 		firstTokenRecorded := false
+		var promptTokens, completionTokens int64
 
 		for stream.Next() {
 			chunk := stream.Current()
+			if chunk.Usage.PromptTokens > 0 {
+				promptTokens = chunk.Usage.PromptTokens
+			}
+			if chunk.Usage.CompletionTokens > 0 {
+				completionTokens = chunk.Usage.CompletionTokens
+			}
+
 			if len(chunk.Choices) == 0 || chunk.Choices[0].Delta.Content == "" {
 				continue
 			}
@@ -335,25 +509,41 @@ func newRouter(client *openai.Client, model, staticDir string, logger *slog.Logg
 			}
 		}
 
+		elapsed := time.Since(llmStart).Seconds()
 		if err := stream.Err(); err != nil {
-			logger.Error("upstream model stream failed", "error", err, "model", model)
-			metrics.llmRequestsTotal.WithLabelValues(model, "error").Inc()
-			metrics.llmDuration.WithLabelValues(model, "error").Observe(time.Since(llmStart).Seconds())
+			status := "error"
+			httpCode := http.StatusBadGateway
+			if errors.Is(err, context.DeadlineExceeded) {
+				status = "timeout"
+				httpCode = http.StatusGatewayTimeout
+			}
+			logger.Error("upstream model stream failed", "error", err, "model", model, "status", status)
+			metrics.llmRequestsTotal.WithLabelValues(model, status).Inc()
+			metrics.llmDuration.WithLabelValues(model, status).Observe(elapsed)
 			if !headersSent {
-				http.Error(w, "Upstream model error", http.StatusBadGateway)
+				http.Error(w, "Upstream model error", httpCode)
 			}
 			return
 		}
 
 		metrics.llmRequestsTotal.WithLabelValues(model, "success").Inc()
-		metrics.llmDuration.WithLabelValues(model, "success").Observe(time.Since(llmStart).Seconds())
+		metrics.llmDuration.WithLabelValues(model, "success").Observe(elapsed)
+		if promptTokens > 0 {
+			metrics.llmTokensTotal.WithLabelValues(model, "prompt").Add(float64(promptTokens))
+		}
+		if completionTokens > 0 {
+			metrics.llmTokensTotal.WithLabelValues(model, "completion").Add(float64(completionTokens))
+			if elapsed > 0 {
+				metrics.llmTokensPerSec.WithLabelValues(model).Observe(float64(completionTokens) / elapsed)
+			}
+		}
 	}))
 
-	mux.HandleFunc("/", observeRoute("/", metrics, logger, newRootHandler(staticDir)))
+	mux.HandleFunc("/", observeRoute("/", metrics, logger, newRootHandler(opts.StaticDir, opts.CORSOrigin)))
 	return mux
 }
 
-func newRootHandler(staticDir string) http.HandlerFunc {
+func newRootHandler(staticDir, corsOrigin string) http.HandlerFunc {
 	if staticDir != "" {
 		if info, err := os.Stat(staticDir); err == nil && info.IsDir() {
 			fileServer := http.FileServer(http.Dir(staticDir))
@@ -371,7 +561,7 @@ func newRootHandler(staticDir string) http.HandlerFunc {
 	}
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		setCORSHeaders(w)
+		setCORSHeaders(w, corsOrigin)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -398,7 +588,13 @@ func runHealthcheck(port string) error {
 
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "check local /health endpoint and exit")
+	sleepDur := flag.Duration("sleep", 0, "sleep for the given duration and exit (for distroless preStop hooks)")
 	flag.Parse()
+
+	if *sleepDur > 0 {
+		time.Sleep(*sleepDur)
+		return
+	}
 
 	if *healthcheck {
 		if err := runHealthcheck(strings.TrimSpace(os.Getenv("PORT"))); err != nil {
@@ -417,22 +613,53 @@ func main() {
 	logger := newLogger(os.Stdout, cfg.LogLevel)
 	logger.Info("starting genai backend",
 		"port", cfg.Port,
-		"base_url", cfg.BaseURL,
+		"base_url", redactURL(cfg.BaseURL),
 		"model", cfg.Model,
 		"api_key_configured", cfg.APIKey != "",
 		"log_level", cfg.LogLevel.String(),
+		"cors_origin", cfg.CORSOrigin,
+		"chat_timeout", cfg.ChatTimeout.String(),
+		"rate_limit_rps", cfg.RateLimitRPS,
 	)
 
 	client := newOpenAIClient(cfg)
 	metrics := newAppMetrics()
+	handler := newRouter(client, cfg.Model, routerOptions{
+		StaticDir:      cfg.StaticDir,
+		CORSOrigin:     cfg.CORSOrigin,
+		ChatTimeout:    cfg.ChatTimeout,
+		RateLimitRPS:   cfg.RateLimitRPS,
+		RateLimitBurst: cfg.RateLimitBurst,
+	}, logger, metrics)
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newRouter(client, cfg.Model, cfg.StaticDir, logger, metrics),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.Error("server exited with error", "error", err)
-		os.Exit(1)
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server exited with error", "error", err)
+			os.Exit(1)
+		}
+	case <-sigCtx.Done():
+		logger.Info("received shutdown signal, draining in-flight requests")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("graceful shutdown failed", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("server shutdown complete")
 	}
 }

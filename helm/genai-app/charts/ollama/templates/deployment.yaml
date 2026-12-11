@@ -1,58 +1,23 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ollama-config
-  namespace: genai
-  labels:
-    app.kubernetes.io/name: ollama
-    app.kubernetes.io/part-of: genai-platform
-data:
-  HOME: /tmp
-  OLLAMA_MODELS: /ollama-data/models
-  OLLAMA_MODEL: qwen2.5:0.5b
-  OLLAMA_HOST: 0.0.0.0:11434
-  OLLAMA_KEEP_ALIVE: 24h
-  OLLAMA_NUM_PARALLEL: "2"
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: ollama-models
-  namespace: genai
-  labels:
-    app.kubernetes.io/name: ollama
-    app.kubernetes.io/part-of: genai-platform
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 3Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: ollama
-  namespace: genai
+  name: {{ include "ollama.fullname" . }}
   labels:
-    app.kubernetes.io/name: ollama
-    app.kubernetes.io/component: model-backend
-    app.kubernetes.io/part-of: genai-platform
+    {{- include "ollama.labels" . | nindent 4 }}
 spec:
   replicas: 1
-  progressDeadlineSeconds: 1200
+  progressDeadlineSeconds: {{ .Values.progressDeadlineSeconds }}
   strategy:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: ollama
+      {{- include "ollama.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: ollama
-        app.kubernetes.io/component: model-backend
-        app.kubernetes.io/part-of: genai-platform
+        {{- include "ollama.labels" . | nindent 8 }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -62,8 +27,8 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: model-puller
-          image: ollama/ollama:0.9.6
-          imagePullPolicy: IfNotPresent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
             - /bin/sh
             - -c
@@ -89,7 +54,7 @@ spec:
               fi
           envFrom:
             - configMapRef:
-                name: ollama-config
+                name: {{ include "ollama.fullname" . }}-config
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -97,12 +62,7 @@ spec:
               drop:
                 - ALL
           resources:
-            requests:
-              cpu: 250m
-              memory: 512Mi
-            limits:
-              cpu: "2"
-              memory: 1536Mi
+            {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - name: models
               mountPath: /ollama-data
@@ -110,15 +70,15 @@ spec:
               mountPath: /tmp
       containers:
         - name: ollama
-          image: ollama/ollama:0.9.6
-          imagePullPolicy: IfNotPresent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
               containerPort: 11434
               protocol: TCP
           envFrom:
             - configMapRef:
-                name: ollama-config
+                name: {{ include "ollama.fullname" . }}-config
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -126,12 +86,7 @@ spec:
               drop:
                 - ALL
           resources:
-            requests:
-              cpu: 250m
-              memory: 512Mi
-            limits:
-              cpu: "2"
-              memory: 1536Mi
+            {{- toYaml .Values.resources | nindent 12 }}
           startupProbe:
             httpGet:
               path: /api/tags
@@ -157,26 +112,11 @@ spec:
               mountPath: /tmp
       volumes:
         - name: models
+          {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
-            claimName: ollama-models
+            claimName: {{ include "ollama.fullname" . }}-models
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
         - name: tmp
           emptyDir: {}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: ollama
-  namespace: genai
-  labels:
-    app.kubernetes.io/name: ollama
-    app.kubernetes.io/component: model-backend
-    app.kubernetes.io/part-of: genai-platform
-spec:
-  type: ClusterIP
-  selector:
-    app.kubernetes.io/name: ollama
-  ports:
-    - name: http
-      port: 11434
-      targetPort: http
-      protocol: TCP

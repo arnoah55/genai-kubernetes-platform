@@ -15,6 +15,10 @@ config:
   baseUrl: "http://ollama.genai.svc.cluster.local:11434/v1/"
   model: "qwen2.5:0.5b"
   logLevel: "debug"
+  corsAllowedOrigin: "*"
+  chatTimeout: "120s"
+  rateLimitRps: "10"
+  rateLimitBurst: "20"
 
 secret:
   create: true
@@ -34,3 +38,12 @@ autoscaling:
 
 pdb:
   enabled: false
+
+networkPolicy:
+  enabled: true
+
+ollama:
+  enabled: true
+  model: "qwen2.5:0.5b"
+  networkPolicy:
+    enabled: true

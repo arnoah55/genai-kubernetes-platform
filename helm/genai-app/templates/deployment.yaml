@@ -29,6 +29,8 @@ spec:
       labels:
         {{- include "genai-app.labels" . | nindent 8 }}
     spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
@@ -44,6 +46,12 @@ spec:
                 name: {{ include "genai-app.fullname" . }}-config
             - secretRef:
                 name: {{ include "genai-app.secretName" . }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /app/genai-app
+                  - -sleep=5s
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:

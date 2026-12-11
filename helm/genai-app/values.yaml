@@ -22,6 +22,10 @@ config:
   port: "8080"
   staticDir: "/app/static"
   logLevel: "info"
+  corsAllowedOrigin: "*"
+  chatTimeout: "120s"
+  rateLimitRps: "10"
+  rateLimitBurst: "20"
 
 secret:
   # Set create=false and existingSecret in production so credentials are managed outside Helm values.
@@ -78,5 +82,11 @@ autoscaling:
 pdb:
   enabled: false
   minAvailable: 1
+
+networkPolicy:
+  enabled: false
+
+ollama:
+  enabled: false
 
 affinity: {}

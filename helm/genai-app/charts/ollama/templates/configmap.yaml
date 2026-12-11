@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ollama.fullname" . }}-config
+  labels:
+    {{- include "ollama.labels" . | nindent 4 }}
+data:
+  HOME: /tmp
+  OLLAMA_MODELS: /ollama-data/models
+  OLLAMA_MODEL: {{ .Values.model | quote }}
+  OLLAMA_HOST: {{ .Values.host | quote }}
+  OLLAMA_KEEP_ALIVE: {{ .Values.keepAlive | quote }}
+  OLLAMA_NUM_PARALLEL: {{ .Values.numParallel | quote }}
