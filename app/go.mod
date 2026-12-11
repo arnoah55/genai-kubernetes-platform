@@ -3,7 +3,7 @@ module github.com/username/project
 go 1.26.0
 
 require (
-	github.com/openai/openai-go v0.1.0-alpha.56
+	github.com/openai/openai-go v1.12.0
 	github.com/prometheus/client_golang v1.21.1
 )
 
